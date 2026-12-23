@@ -158,13 +158,12 @@ var mpvRequiredOptions = [][2]string{
 
 // mpvTunedOptions are best effort: an older libmpv may not know a value.
 //
-// Decoding starts on the CPU: opening a VideoToolbox decoder costs about
+// On macOS decoding starts on the CPU: opening a VideoToolbox decoder costs about
 // 220 ms per file, while the first software frame of a 1080p clip takes
 // ~15 ms, and the software render API copies every frame back to memory
 // anyway. markLoaded turns hardware decoding on for the file when its video
 // is larger than mpvSoftwareDecodePixels, where the CPU would struggle.
 var mpvTunedOptions = [][]string{
-	{"hwdec", "no"},
 	{"vd-lavc-threads", "0"},
 	{"sws-fast", "yes"},
 	{"zimg-fast", "yes"},
@@ -178,6 +177,16 @@ var mpvTunedOptions = [][]string{
 	{"audio-stream-silence", "no"},
 }
 
+// The macOS CPU-first threshold was measured with VideoToolbox, not on
+// Windows. Ask libmpv to auto-select a compatible copy-back decoder before
+// it opens the stream on Windows, with automatic software fallback.
+func mpvInitialHWDec(goos string) string {
+	if goos == "windows" {
+		return "auto-copy"
+	}
+	return "no"
+}
+
 func newMPVBackend() (playbackBackend, error) {
 	core := mpv.New()
 	if core == nil {
@@ -188,6 +197,9 @@ func newMPVBackend() (playbackBackend, error) {
 			core.TerminateDestroy()
 			return nil, fmt.Errorf("mpv option %s: %w", kv[0], err)
 		}
+	}
+	if err := core.SetOptionString("hwdec", mpvInitialHWDec(runtime.GOOS)); err != nil {
+		logDebugf("video.mpv.hwdec: startup policy: %v", err)
 	}
 	for _, opt := range mpvTunedOptions {
 		for _, value := range opt[1:] {
@@ -370,7 +382,7 @@ func (b *mpvBackend) eventLoop() {
 func (b *mpvBackend) markLoaded(core *mpv.Mpv, selectDecoder bool) {
 	tracks, _ := core.GetProperty("track-list", mpv.FormatNode)
 	list, hasTracks := tracks.([]any)
-	if selectDecoder && hasTracks {
+	if selectDecoder && hasTracks && runtime.GOOS != "windows" {
 		b.chooseDecoder(core, list)
 	}
 	width, _ := core.GetProperty("dwidth", mpv.FormatInt64)
@@ -534,6 +546,21 @@ func (b *mpvBackend) shutdownRender(render *mpv.RenderContext) {
 	if core != nil {
 		core.TerminateDestroy()
 	}
+}
+
+// Read this only on the user's diagnostics request. hwdec is a requested
+// policy; hwdec-current is the mode libmpv actually activated.
+func (b *mpvBackend) decodeStatus() string {
+	actual := ""
+	b.withCore(func(core *mpv.Mpv) { actual = core.GetPropertyString("hwdec-current") })
+	return mpvDecodeStatus(actual)
+}
+
+func mpvDecodeStatus(actual string) string {
+	if actual == "" {
+		actual = "unknown"
+	}
+	return "hwdec-current=" + actual + "; rendering=software (RGBA)"
 }
 
 func (b *mpvBackend) Name() string { return "libmpv" }

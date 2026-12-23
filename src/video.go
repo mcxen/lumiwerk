@@ -33,6 +33,7 @@ type ffmpegDecoder struct {
 	frameDur    time.Duration
 	sourceFrame time.Duration
 	startAt     float64
+	hwaccel     string // requested FFmpeg input accelerator; empty selects software
 	plain       bool
 	delivered   bool // current process returned at least one frame
 	edge        int
@@ -48,7 +49,28 @@ func newFFmpegDecoder(path string) *ffmpegDecoder {
 }
 
 func newFFmpegDecoderAt(path string, startAt float64) *ffmpegDecoder {
-	return &ffmpegDecoder{path: path, plain: runtime.GOOS != "darwin", startAt: startAt, edge: playbackEdge(1), audioMap: -1, videoMap: -1, quit: make(chan struct{})}
+	accel := ffmpegHWAccel(runtime.GOOS)
+	return &ffmpegDecoder{path: path, hwaccel: accel, plain: accel == "", startAt: startAt, edge: playbackEdge(1), audioMap: -1, videoMap: -1, quit: make(chan struct{})}
+}
+
+// Request a platform decoder, not hardware-frame output: the PAM/RGBA
+// presenter still consumes host pixels. Other platforms keep software by
+// default until their device selection and copy-back paths are verified.
+func ffmpegHWAccel(goos string) string {
+	switch goos {
+	case "windows":
+		return "d3d11va"
+	case "darwin":
+		return "videotoolbox"
+	default:
+		return ""
+	}
+}
+
+func (d *ffmpegDecoder) softwareOnly() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.plain
 }
 
 func (d *ffmpegDecoder) start() error {
@@ -72,7 +94,11 @@ func (d *ffmpegDecoder) startLocked() error {
 	}
 	d.frameDur = playbackFrameDuration(d.sourceFrame)
 	d.stderr = &strings.Builder{}
-	args := playbackArgsMapped(d.path, d.startAt, d.sourceFrame, d.plain, d.edge, d.audioMap, d.videoMap)
+	accel := d.hwaccel
+	if d.plain {
+		accel = ""
+	}
+	args := playbackArgsMapped(d.path, d.startAt, d.sourceFrame, accel, d.edge, d.audioMap, d.videoMap)
 	cmd := execCommand(toolPath("ffmpeg"), args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -155,7 +181,7 @@ func playbackFrameDuration(source time.Duration) time.Duration {
 	return source
 }
 
-// playbackArgs decodes (through VideoToolbox unless plain) into a stream of
+// playbackArgs decodes (with an optional platform accelerator) into a stream of
 // raw RGBA PAM pictures.
 //
 // The fps filter always runs: it turns variable-frame-rate sources (screen
@@ -165,13 +191,13 @@ func playbackFrameDuration(source time.Duration) time.Duration {
 // sync with the sound. PAM carries each frame's size in its header, so
 // rotated sources need no probing, and raw pixels cost no JPEG encode in
 // ffmpeg nor decode and colour conversion in the app.
-func playbackArgs(path string, startAt float64, frameDur time.Duration, plain bool, edge int) []string {
+func playbackArgs(path string, startAt float64, frameDur time.Duration, accel string, edge int) []string {
 	if edge <= 0 {
 		edge = playbackEdge(1)
 	}
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "0"}
-	if !plain {
-		args = append(args, "-hwaccel", "videotoolbox")
+	if accel != "" {
+		args = append(args, "-hwaccel", accel)
 	}
 	if startAt > 0 {
 		args = append(args, "-ss", fmt.Sprintf("%.3f", startAt))
@@ -185,11 +211,9 @@ func playbackArgs(path string, startAt float64, frameDur time.Duration, plain bo
 	return args
 }
 
-// playbackArgsMapped is playbackArgs plus optional stream picks. A negative
-// map leaves that stream on ffmpeg's default, so the unmapped command line
-// stays byte-for-byte the same.
-func playbackArgsMapped(path string, startAt float64, frameDur time.Duration, plain bool, edge, audioMap, videoMap int) []string {
-	return insertStreamMaps(playbackArgs(path, startAt, frameDur, plain, edge), path, audioMap, videoMap)
+// playbackArgsMapped preserves the playback input flags when selecting streams.
+func playbackArgsMapped(path string, startAt float64, frameDur time.Duration, accel string, edge, audioMap, videoMap int) []string {
+	return insertStreamMaps(playbackArgs(path, startAt, frameDur, accel, edge), path, audioMap, videoMap)
 }
 
 // insertStreamMaps places -map after the matching -i. Ordinals are among

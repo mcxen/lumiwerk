@@ -606,6 +606,36 @@ func (s *playbackSession) retarget(path string) {
 	}
 }
 
+// Collect on demand, not in the frame loop. Do not advertise FFmpeg hardware
+// decoding just because a hardware option was passed on its command line.
+func (s *playbackSession) decodeStatus() string {
+	s.mu.Lock()
+	backend, path := s.backend, s.path
+	s.mu.Unlock()
+	if backend == nil || path == "" {
+		return "idle"
+	}
+	if report, ok := backend.(interface{ decodeStatus() string }); ok {
+		return backend.Name() + "; " + report.decodeStatus()
+	}
+	return backend.Name() + "; active decoder unreported"
+}
+
+func (b *ffmpegBackend) decodeStatus() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	d := b.decoder
+	if d == nil {
+		return "idle"
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.plain {
+		return "software decoding; output=RGBA"
+	}
+	return "requested=" + d.hwaccel + "; active decoder unreported; output=RGBA"
+}
+
 // RenderEdge reports the picture edge the backend decodes at. ok is false
 // when the backend does not bound its decode size.
 func (s *playbackSession) RenderEdge() (edge int, ok bool) {
@@ -1004,6 +1034,7 @@ func (b *ffmpegBackend) seekLocked(seconds float64) {
 	}
 	at := clampPlaybackTime(seconds, b.duration)
 	playing := b.playing
+	softwareOnly := b.decoder.softwareOnly()
 	b.stopLocked()
 	b.position, b.frameAt = at, at
 	b.clock.seek(at, false, playbackNow())
@@ -1012,6 +1043,9 @@ func (b *ffmpegBackend) seekLocked(seconds float64) {
 	// not flash empty while the clock jumps.
 	b.held = nil
 	b.decoder = newFFmpegDecoderAt(b.path, at)
+	if softwareOnly {
+		b.decoder.plain = true
+	}
 	b.decoder.audioMap = b.audioMap
 	b.decoder.videoMap = b.videoMap
 	b.decoder.edge = b.edge
@@ -1026,6 +1060,7 @@ func (b *ffmpegBackend) seekLocked(seconds float64) {
 }
 
 func (b *ffmpegBackend) reopenLocked(at float64, playing bool) {
+	softwareOnly := b.decoder != nil && b.decoder.softwareOnly()
 	b.stopLocked()
 	b.playing = playing
 	b.position = at
@@ -1033,6 +1068,9 @@ func (b *ffmpegBackend) reopenLocked(at float64, playing bool) {
 	b.ended = false
 	b.frame, b.held = nil, nil
 	b.decoder = newFFmpegDecoderAt(b.path, at)
+	if softwareOnly {
+		b.decoder.plain = true
+	}
 	b.decoder.edge = b.edge
 	b.decoder.audioMap = b.audioMap
 	b.decoder.videoMap = b.videoMap

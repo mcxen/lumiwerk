@@ -280,3 +280,16 @@ func TestMPVParkAndCloseTeardownCleanly(t *testing.T) {
 		t.Fatal("render loop did not exit before Close returned")
 	}
 }
+
+// A policy value is not evidence of an active decoder. Distinguish the
+// live result no (CPU) from a missing result while loading or parked.
+func TestMPVWindowsAutoCopyAndActualStatus(t *testing.T) {
+	if mpvInitialHWDec("windows") != "auto-copy" || mpvInitialHWDec("darwin") != "no" {
+		t.Fatal("Windows/macOS policy mismatch")
+	}
+	for actual, want := range map[string]string{"": "unknown", "no": "no", "d3d11va-copy": "d3d11va-copy"} {
+		if got := mpvDecodeStatus(actual); got != "hwdec-current="+want+"; rendering=software (RGBA)" {
+			t.Fatal(got)
+		}
+	}
+}

@@ -147,6 +147,17 @@ logs/reports. A copied diagnostic report contains recent warnings/errors,
 panic count, Go/macOS architecture, log and preference paths, current directory,
 layout, media counts, selection count, goroutine count and thumbnail capacity.
 
+During playback, the report's `video:` line distinguishes the requested
+accelerator from the actual decoder. With libmpv, `hwdec-current=no` means
+software decoding; a driver such as `d3d11va-copy` means that decoder is active;
+`unknown` means mpv has not reported one. Windows requests `auto-copy` before
+loading a clip. Frames still pass through the software RGBA renderer; a hardware
+decoder is not a zero-copy display path. The FFmpeg fallback tries D3D11VA on
+Windows, falls back to software if it cannot output the first frame, and does
+not claim GPU use based only on the command-line request. On a supported Windows
+machine play a local H.264/HEVC clip, refresh Diagnostics while it is playing,
+and compare the observed mode for both supported and unsupported media.
+
 Diagnostics is available from Display -> Run Diagnostics, Cmd+Shift+D, and
 Settings -> Advanced -> Open Diagnostics. Refresh takes a new snapshot. Copy
 Diagnostics writes plain text through MyGo's clipboard API. Open Log uses

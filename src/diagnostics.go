@@ -83,6 +83,9 @@ func diagnosticReport(a *appState) string {
 		counts.Debug, counts.Info, counts.Warn, counts.Error, counts.Panics)
 	fmt.Fprintf(&b, "goroutines: %d\n", runtime.NumGoroutine())
 	if a != nil {
+		if kernel := a.videoKernel(); kernel != nil {
+			fmt.Fprintf(&b, "video: %s\n", kernel.decodeStatus())
+		}
 		fmt.Fprintf(&b, "root: %s\nlayout: %d largeView: %t\nitems: %d visible: %d selected: %d\n",
 			a.Root, a.LayoutMode, a.InLargeView, len(a.Items), len(a.Visible), a.Selected.Len())
 		fmt.Fprintf(&b, "thumbnailCache: %d entries, %.1f/%.1f MiB, workers: %d\n", thumbLRU.Len(), float64(thumbLRU.Size())/(1024*1024), float64(thumbLRU.Limit())/(1024*1024), cap(thumbGate))

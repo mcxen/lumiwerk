@@ -183,7 +183,7 @@ func funcMentionsNoStdinOrHelper(fn *ast.FuncDecl) bool {
 }
 
 func TestFFmpegHelpersPassNoStdin(t *testing.T) {
-	if !slices.Contains(playbackArgs("/tmp/a.mp4", 0, 0, true, 1920), "-nostdin") {
+	if !slices.Contains(playbackArgs("/tmp/a.mp4", 0, 0, "", 1920), "-nostdin") {
 		t.Fatal("playbackArgs must include -nostdin")
 	}
 	if !slices.Contains(soundtrackArgs("/tmp/a.mp4", 0), "-nostdin") {

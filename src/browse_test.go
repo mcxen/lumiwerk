@@ -24,7 +24,7 @@ func TestPlaybackEdgeFollowsZoom(t *testing.T) {
 	if playbackEdge(2) != 2560 || playbackEdge(4) != 2560 {
 		t.Fatalf("zoomed edge = %d/%d; raw frames above 2560 cannot keep real time", playbackEdge(2), playbackEdge(4))
 	}
-	args := playbackArgs("/tmp/a.mp4", 0, 0, false, playbackEdge(2))
+	args := playbackArgs("/tmp/a.mp4", 0, 0, "videotoolbox", playbackEdge(2))
 	joined := strings.Join(args, " ")
 	for _, want := range []string{"min(2560,iw)", "videotoolbox", "fps=30.000000,", "-pix_fmt rgba", "-vcodec pam"} {
 		if !strings.Contains(joined, want) {
