@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
+	"image/png"
 	"os"
 	"sync"
 
@@ -44,6 +45,35 @@ func goThumbnailJPEG(path string, edge int) ([]byte, error) {
 		src = orientImage(src, o)
 	}
 	return encodeThumbnailJPEG(src, edge, 80)
+}
+
+// The portable large-view path returns an encoded display-size bitmap.
+// Retain alpha when reducing transparent source material.
+func goLargeResample(path string, edge int) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	src, format, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	b := src.Bounds()
+	scale := min(1.0, float64(edge)/float64(max(b.Dx(), b.Dy())))
+	dst := image.NewRGBA(image.Rect(0, 0, max(1, int(float64(b.Dx())*scale)), max(1, int(float64(b.Dy())*scale))))
+	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+	var out bytes.Buffer
+	if format == "jpeg" {
+		var shown image.Image = dst
+		if o := jpegOrientation(data); o > 1 {
+			shown = orientImage(dst, o)
+		}
+		err = jpeg.Encode(&out, shown, &jpeg.Options{Quality: 88})
+	} else {
+		enc := png.Encoder{CompressionLevel: png.BestSpeed}
+		err = enc.Encode(&out, dst)
+	}
+	return out.Bytes(), err
 }
 
 // encodeThumbnailJPEG downsamples src so its longest side is edge and

@@ -74,9 +74,8 @@ func imageResampleJPEG(path string, edge int, quality string) ([]byte, error) {
 	return goThumbnailJPEG(path, edge)
 }
 
-func decodeLargeImage(path string, edge int) ([]byte, error) {
-	_ = edge
-	return os.ReadFile(path)
+func resampleLargeImage(path string, edge int) ([]byte, error) {
+	return goLargeResample(path, edge)
 }
 
 func finderLabelNames() []string {

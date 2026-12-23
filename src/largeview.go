@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -204,22 +205,37 @@ func (a *appState) toggleVideoPlayback() {
 	a.playVideo()
 }
 
+// Cancel the extraction as well as invalidating its delivery. A late paused
+// frame must never cover the new playhead after a seek, step or clip switch.
+func (v *videoView) discardStill() {
+	v.stillToken++
+	if v.stillCancel != nil {
+		v.stillCancel()
+		v.stillCancel = nil
+	}
+	v.Still = nil
+}
+
 func (a *appState) requestSharpFrame() {
-	if a.Video == nil || a.Video.path == "" {
+	if a.Window == nil || a.Video == nil || a.Video.path == "" {
 		return
 	}
-	path := a.Video.path
+	v := a.Video
+	path := v.path
 	at := a.playhead()
-	a.Video.stillToken++
-	token := a.Video.stillToken
+	v.discardStill()
+	ctx, cancel := context.WithCancel(context.Background())
+	v.stillCancel = cancel
+	token := v.stillToken
 	safeGo("largeview.go:212", func() {
-		img, err := grabVideoStill(path, at)
+		defer cancel()
+		img, err := grabVideoStill(ctx, path, at)
 		if err != nil || a.Window == nil {
 			return
 		}
 		bitmap := ui.NewBitmap(img)
 		a.update(func() {
-			if a.Video == nil || a.Video.stillToken != token || a.Video.path != path {
+			if a.Video != v || v.stillToken != token || v.path != path {
 				return
 			}
 			if a.videoPlaying() {

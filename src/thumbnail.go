@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -102,6 +103,24 @@ func thumbBytes(path string, video bool, edge int) ([]byte, error) {
 	return mediaThumbJPEG(realPathOr(path), video, edge)
 }
 
+// The longest side, including that of a panorama, is the display budget.
+// Passing zero asks for native pixels, still under the absolute cap.
+func largeDecodeEdge(edge int) int {
+	if edge <= 0 || edge > largeMaxSide {
+		return largeMaxSide
+	}
+	return edge
+}
+
+func decodeLargeImage(path string, edge int) ([]byte, error) {
+	w, h := probeImageSize(path)
+	target := largeDecodeEdge(edge)
+	if max(w, h) <= target {
+		return os.ReadFile(path)
+	}
+	return resampleLargeImage(path, target)
+}
+
 // decodeLargeBitmap decodes the original for 1:1 zoom. edge is the stage
 // edge the bitmap is for; sources far past it are resampled by the
 // platform pipeline instead of decoding every original pixel. Images
@@ -119,7 +138,7 @@ func decodeLargeBitmap(path string, edge int) (*ui.Bitmap, error) {
 	if bmp, err := ui.DecodeBitmap(data); err == nil {
 		return bmp, nil
 	}
-	data, err = imageResampleJPEG(path, largeMaxSide, "82")
+	data, err = imageResampleJPEG(path, largeDecodeEdge(edge), "82")
 	if err != nil {
 		return nil, err
 	}

@@ -226,10 +226,9 @@ func imageResampleJPEG(path string, edge int, quality string) ([]byte, error) {
 	return goThumbnailJPEG(path, edge)
 }
 
-// decodeLargeImage reads the original for 1:1 zoom.
-func decodeLargeImage(path string, edge int) ([]byte, error) {
-	_ = edge
-	return os.ReadFile(path)
+// Resize the display bitmap; keep transparency for artwork.
+func resampleLargeImage(path string, edge int) ([]byte, error) {
+	return goLargeResample(path, edge)
 }
 
 // finderLabelNames has no Windows counterpart; rating tags stay unnamed.

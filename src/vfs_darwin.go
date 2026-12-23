@@ -297,34 +297,38 @@ func hexVal(c byte) (byte, error) {
 // imageResample decodes through sips for formats Go's stdlib cannot read and
 // for originals too large to decode in memory.
 func imageResampleJPEG(path string, edge int, quality string) ([]byte, error) {
-	file, err := os.CreateTemp("", "lumiwerk-resample-*.jpg")
+	return resampleSips(path, edge, "jpeg", quality)
+}
+
+func resampleSips(path string, edge int, format, quality string) ([]byte, error) {
+	file, err := os.CreateTemp("", "lumiwerk-resample-*."+format)
 	if err != nil {
 		return nil, err
 	}
 	name := file.Name()
 	_ = file.Close()
 	defer os.Remove(name)
-	cmd := execCommand("sips", "-Z", strconv.Itoa(edge), "-s", "format", "jpeg", "-s", "formatOptions", quality, path, "--out", name)
+	args := []string{"-Z", strconv.Itoa(edge), "-s", "format", format}
+	if format == "jpeg" {
+		args = append(args, "-s", "formatOptions", quality)
+	}
+	args = append(args, path, "--out", name)
+	cmd := execCommand("sips", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("%v %s", err, strings.TrimSpace(string(out)))
 	}
 	return os.ReadFile(name)
 }
 
-// decodeLargeImage decodes the original for 1:1 zoom. Sources well past
-// the on-screen size are resampled to edge first: sips decodes at file
-// speed and a smaller JPEG both reads and uploads faster, so a 48 MP
-// photo opens in about half the time of a full 8000x6000 decode. The
-// largeMaxSide guard stays, so one photo cannot exhaust memory.
-func decodeLargeImage(path string, edge int) ([]byte, error) {
-	w, h := probeImageSize(path)
-	if w > largeMaxSide || h > largeMaxSide {
-		return imageResampleJPEG(path, largeMaxSide, "82")
-	}
-	if edge > 0 && w > edge && h > edge {
+// Preserve alpha for line art and screenshots, including narrow panoramas
+// that previously passed through unscaled.
+func resampleLargeImage(path string, edge int) ([]byte, error) {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg":
 		return imageResampleJPEG(path, edge, "88")
+	default:
+		return resampleSips(path, edge, "png", "")
 	}
-	return os.ReadFile(path)
 }
 
 // finderLabelNames answers through the AppKit bridge in finder_darwin.go.

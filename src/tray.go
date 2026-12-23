@@ -333,7 +333,7 @@ func (a *appState) traySeek(delta float64) {
 	if snap.Duration > 0 {
 		at = min(at, snap.Duration)
 	}
-	v.kernel.Seek(at)
+	a.seekVideo(at)
 }
 
 // trayPanel is the menu-bar popover: where the browser is, what is

@@ -73,6 +73,7 @@ type mediaItem struct {
 	Loading      bool
 	Large        *ui.Bitmap
 	LargeLoading bool
+	largeTicket  uint64
 	IsVideo      bool
 	ThumbDone    bool
 	Info         mediaInfo
@@ -95,17 +96,22 @@ type mediaItem struct {
 
 // videoView binds the native bitmap cache to one Go playback kernel.
 type videoView struct {
-	kernel     *playbackSession
-	path       string
-	frame      *ui.Bitmap
-	shown      image.Image // the frame last given to frame
-	Still      *ui.Bitmap
-	stillToken int
-	err        error
+	kernel      *playbackSession
+	path        string
+	frame       *ui.Bitmap
+	shown       image.Image // the frame last given to frame
+	Still       *ui.Bitmap
+	stillToken  int
+	stillCancel context.CancelFunc
+	err         error
 }
 
 type appState struct {
-	Window *mygo.Window
+	largeTicket  uint64
+	largeActive  int
+	largePending []int                                 // visible indices, replaced rather than appended on navigation
+	largeDecode  func(string, int) (*ui.Bitmap, error) // optional per-window test decoder
+	Window       *mygo.Window
 	// dirSeen caches folder existence for views (see folderPresent).
 	dirSeen dirPresence
 	// quitting is set on the main thread from OnBeforeQuit so the main
@@ -3351,8 +3357,8 @@ func (a *appState) seekVideo(seconds float64) {
 	if a.Video == nil || a.Video.path == "" {
 		return
 	}
+	a.Video.discardStill()
 	a.Video.kernel.Seek(seconds)
-	a.Video.Still = nil
 }
 
 // restartVideo rebuilds the decoder at the zoom-sized edge.
@@ -3391,55 +3397,76 @@ func (a *appState) settleVideoEdge(c *ui.Context) {
 	a.restartVideo(a.playhead(), true)
 }
 
-func (a *appState) dropLargeBitmaps(keep string) {
+// Retain the current page and its decoded neighbors on navigation. In-flight
+// single-page claims stay owned by their worker until completion; leaving the
+// viewer or switching modes invalidates them explicitly.
+func (a *appState) dropLargeBitmaps(all bool) {
 	for i := range a.Items {
-		if a.Items[i].Path == keep {
+		if !all && a.largeNeighborWanted(i) {
 			continue
 		}
-		a.Items[i].Large = nil
-		a.Items[i].LargeLoading = false
+		it := &a.Items[i]
+		it.Large = nil
+		if all {
+			it.LargeLoading = false
+			it.largeTicket = 0
+		}
+	}
+	if all {
+		a.largePending = nil
 	}
 }
 
-// ensureLarge decodes the original beside the small thumbnail so 1:1 zoom
-// is sharp. The grid keeps using the thumbnail. edge is the decode edge
-// (see largeStageEdge); the sharp resample covers beyond it.
+// Only three original-size decodes may be active per single-page viewer. A
+// quick series of next commands replaces the not-yet-started window of work.
+const maxLargeDecodes = 3
+
+func (a *appState) pumpLarge() {
+	for a.largeActive < maxLargeDecodes && len(a.largePending) > 0 {
+		i := a.largePending[0]
+		a.largePending = a.largePending[1:]
+		a.ensureLarge(i)
+	}
+}
+
 func (a *appState) ensureLarge(index int) {
-	if a.isShelved() || a.Window == nil || index < 0 || index >= len(a.Visible) {
+	if !a.InLargeView || a.webtoon() || a.isShelved() || (a.Window == nil && a.largeDecode == nil) || a.largeActive >= maxLargeDecodes {
+		return
+	}
+	item := a.visibleItem(index)
+	if item == nil || item.IsVideo || item.IsDir || item.Large != nil || item.LargeLoading {
 		return
 	}
 	itemIndex := a.Visible[index]
-	if itemIndex < 0 || itemIndex >= len(a.Items) {
-		return
-	}
-	item := &a.Items[itemIndex]
-	if item.IsVideo || item.Large != nil || item.LargeLoading {
-		return
-	}
 	item.LargeLoading = true
-	path := item.Path
-	root := a.Root
+	a.largeTicket++
+	ticket := a.largeTicket
+	item.largeTicket = ticket
+	a.largeActive++
+	path, root, seq := item.Path, a.Root, a.scanSeq
 	edge := largeStageEdge(max(a.largeSize()))
+	decode := a.largeDecode
+	if decode == nil {
+		decode = decodeLargeBitmap
+	}
 	safeGo("loadLarge", func() {
-		bmp, err := decodeLargeBitmap(path, edge)
-		if a.Window == nil {
-			return
-		}
+		bmp, err := decode(path, edge)
 		a.update(func() {
+			a.largeActive--
+			defer a.pumpLarge()
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			if a.Root != root || itemIndex >= len(a.Items) || a.Items[itemIndex].Path != path {
+			if a.Root != root || a.scanSeq != seq || itemIndex >= len(a.Items) {
 				return
 			}
 			current := &a.Items[itemIndex]
+			if current.Path != path || current.largeTicket != ticket || !current.LargeLoading {
+				return
+			}
 			current.LargeLoading = false
-			if err != nil || !a.InLargeView || a.shelved {
-				return
+			if err == nil && a.InLargeView && !a.webtoon() && !a.shelved && a.largeNeighborWanted(itemIndex) {
+				current.Large = bmp
 			}
-			if a.LargeIndex < 0 || a.LargeIndex >= len(a.Visible) || a.Visible[a.LargeIndex] != itemIndex {
-				return
-			}
-			current.Large = bmp
 		})
 	})
 }
@@ -3475,63 +3502,14 @@ func (a *appState) openLargeImage(index int) {
 	if !item.Decoded && !item.Failed && !item.Loading {
 		a.loadThumb(a.Root, a.Visible[index])
 	}
-	a.dropLargeBitmaps(item.Path)
-	if !item.IsVideo {
-		a.ensureLarge(index)
+	a.dropLargeBitmaps(false)
+	if !a.webtoon() {
+		a.largePending = []int{index, index - 1, index + 1}
+		a.pumpLarge()
 	}
-	// The neighbors are the likeliest next opens: decode them while the
-	// current picture shows, so stepping through a folder feels instant.
-	a.ensureNeighborLarge(index - 1)
-	a.ensureNeighborLarge(index + 1)
 	if a.webtoon() && !item.IsVideo {
 		a.webtoonJump(index)
 	}
-}
-
-// ensureNeighborLarge prefetches one adjacent picture's large bitmap
-// without disturbing the visible item. Skips videos and anything already
-// loaded or loading; a keep-flag protects prefetches from the drop when
-// the view moves.
-func (a *appState) ensureNeighborLarge(index int) {
-	if a.isShelved() || index < 0 || index >= len(a.Visible) {
-		return
-	}
-	itemIndex := a.Visible[index]
-	if itemIndex < 0 || itemIndex >= len(a.Items) {
-		return
-	}
-	item := &a.Items[itemIndex]
-	if item.IsVideo || item.IsDir || item.Large != nil || item.LargeLoading {
-		return
-	}
-	item.LargeLoading = true
-	path := item.Path
-	root := a.Root
-	edge := largeStageEdge(max(a.largeSize()))
-	safeGo("prefetchLarge", func() {
-		bmp, err := decodeLargeBitmap(path, edge)
-		if a.Window == nil {
-			return
-		}
-		a.update(func() {
-			a.mu.Lock()
-			defer a.mu.Unlock()
-			if a.Root != root || itemIndex >= len(a.Items) || a.Items[itemIndex].Path != path {
-				return
-			}
-			current := &a.Items[itemIndex]
-			current.LargeLoading = false
-			// Only keep the pixels while the prefetch is still adjacent;
-			// dropLargeBitmaps clears the rest when the view moves.
-			if err != nil || !a.InLargeView || a.shelved {
-				return
-			}
-			if !a.largeNeighborWanted(itemIndex) {
-				return
-			}
-			current.Large = bmp
-		})
-	})
 }
 
 // largeNeighborWanted reports whether itemIndex neighbors the item the
@@ -3569,7 +3547,7 @@ func (a *appState) closeLargeImage() {
 	a.InLargeView = false
 	a.LargeIndex = -1
 	a.pendingOpenLarge = ""
-	a.dropLargeBitmaps("")
+	a.dropLargeBitmaps(true)
 	a.parkVideo()
 	a.closeGIF()
 	if a.Root != "" {

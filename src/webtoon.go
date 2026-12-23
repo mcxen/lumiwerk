@@ -38,7 +38,7 @@ func (a *appState) webtoon() bool { return a.Profiles.Webtoon }
 func (a *appState) toggleWebtoon() {
 	a.Profiles.Webtoon = !a.Profiles.Webtoon
 	savePrefs(a.Profiles)
-	a.dropLargeBitmaps("")
+	a.dropLargeBitmaps(true)
 	if a.Profiles.Webtoon {
 		a.webtoonJump(a.LargeIndex)
 		a.HUD = "纵向连续阅读"
@@ -220,7 +220,7 @@ func (a *appState) webtoonView(c *ui.Context) {
 }
 
 // ensureWebtoonPage decodes one page's original at the column width. It is
-// ensureNeighborLarge for a page the column shows rather than a neighbor.
+// independent of the single-page neighbor prefetch window.
 func (a *appState) ensureWebtoonPage(itemIndex, edge int) {
 	if a.isShelved() || a.Window == nil || itemIndex < 0 || itemIndex >= len(a.Items) {
 		return
@@ -230,6 +230,10 @@ func (a *appState) ensureWebtoonPage(itemIndex, edge int) {
 		return
 	}
 	item.LargeLoading = true
+	a.largeTicket++
+	ticket := a.largeTicket
+	item.largeTicket = ticket
+	seq := a.scanSeq
 	path := item.Path
 	root := a.Root
 	safeGo("webtoonPage", func() {
@@ -237,12 +241,15 @@ func (a *appState) ensureWebtoonPage(itemIndex, edge int) {
 		a.update(func() {
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			if a.Root != root || itemIndex >= len(a.Items) || a.Items[itemIndex].Path != path {
+			if a.Root != root || a.scanSeq != seq || itemIndex >= len(a.Items) || a.Items[itemIndex].Path != path {
 				return
 			}
 			current := &a.Items[itemIndex]
+			if !current.LargeLoading || current.largeTicket != ticket {
+				return
+			}
 			current.LargeLoading = false
-			if err == nil && a.InLargeView && a.Profiles.Webtoon {
+			if err == nil && !a.shelved && a.InLargeView && a.Profiles.Webtoon {
 				current.Large = bmp
 			}
 		})

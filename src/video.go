@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"math"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +34,7 @@ type ffmpegDecoder struct {
 	sourceFrame time.Duration
 	startAt     float64
 	plain       bool
+	delivered   bool // current process returned at least one frame
 	edge        int
 	audioMap    int
 	videoMap    int
@@ -45,7 +48,7 @@ func newFFmpegDecoder(path string) *ffmpegDecoder {
 }
 
 func newFFmpegDecoderAt(path string, startAt float64) *ffmpegDecoder {
-	return &ffmpegDecoder{path: path, startAt: startAt, edge: playbackEdge(1), audioMap: -1, videoMap: -1, quit: make(chan struct{})}
+	return &ffmpegDecoder{path: path, plain: runtime.GOOS != "darwin", startAt: startAt, edge: playbackEdge(1), audioMap: -1, videoMap: -1, quit: make(chan struct{})}
 }
 
 func (d *ffmpegDecoder) start() error {
@@ -82,6 +85,7 @@ func (d *ffmpegDecoder) startLocked() error {
 	d.cmd = cmd
 	d.stdout = bufio.NewReaderSize(stdout, 4<<20)
 	d.started = true
+	d.delivered = false
 	return nil
 }
 
@@ -274,11 +278,11 @@ func readPAMHeader(r *bufio.Reader) (width, height int, err error) {
 }
 
 // grabVideoStill extracts one high-quality frame at the paused timestamp.
-func grabVideoStill(path string, at float64) (image.Image, error) {
+func grabVideoStill(ctx context.Context, path string, at float64) (image.Image, error) {
 	if at < 0 {
 		at = 0
 	}
-	cmd := execCommand(toolPath("ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostdin",
+	cmd := execCommandContext(ctx, toolPath("ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostdin",
 		"-ss", fmt.Sprintf("%.3f", at), "-i", path,
 		"-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "2", "-")
 	out, err := cmd.Output()
@@ -294,21 +298,23 @@ func (d *ffmpegDecoder) Next() (ui.VideoFrame, error) {
 	}
 	img, err := d.readFrame()
 	if err == nil {
+		d.mu.Lock()
+		d.delivered = true
+		d.mu.Unlock()
 		return ui.VideoFrame{Image: img, Duration: d.frameDuration()}, nil
 	}
-	// VideoToolbox rejects some files. Retry once with a software decoder.
-	if !d.plain {
-		d.mu.Lock()
+	// Only retry hardware startup. After a successful read, EOF belongs to
+	// this stream, not a second copy of the clip starting at the last seek.
+	d.mu.Lock()
+	retry := !d.closed && !d.plain && !d.delivered
+	at := d.startAt
+	if retry {
 		d.plain = true
-		at := d.startAt
-		closed := d.closed
-		d.mu.Unlock()
-		if !closed {
-			if seekErr := d.SeekTo(at); seekErr == nil {
-				if img, err = d.readFrame(); err == nil {
-					return ui.VideoFrame{Image: img, Duration: d.frameDuration()}, nil
-				}
-			}
+	}
+	d.mu.Unlock()
+	if retry {
+		if seekErr := d.SeekTo(at); seekErr == nil {
+			return d.Next()
 		}
 	}
 	return ui.VideoFrame{}, io.EOF
@@ -754,6 +760,9 @@ func (a *appState) videoKernel() *playbackSession {
 }
 
 func (a *appState) shutdownVideo() {
+	if a.Video != nil {
+		a.Video.discardStill()
+	}
 	if kernel := a.videoKernel(); kernel != nil {
 		kernel.Close()
 	}
@@ -843,7 +852,7 @@ func (a *appState) playVideo() {
 	if kernel == nil {
 		return
 	}
-	a.Video.Still = nil
+	a.Video.discardStill()
 	a.Video.err = nil
 	kernel.SetPlaying(true)
 }
@@ -853,7 +862,7 @@ func (a *appState) stepVideo(direction int) {
 	if kernel == nil {
 		return
 	}
-	a.Video.Still = nil
+	a.Video.discardStill()
 	if err := kernel.Step(direction); err != nil {
 		a.toast("逐帧播放不可用")
 	}
@@ -951,7 +960,7 @@ func (a *appState) openPlayback(path string, at float64, playing bool) {
 	if a.Video != nil && a.Video.kernel != nil {
 		a.Video.path = path
 		a.Video.frame = nil
-		a.Video.Still = nil
+		a.Video.discardStill()
 		a.Video.err = nil
 		a.Video.kernel.SetVolume(volume)
 		if err := a.Video.kernel.Open(path, at, playing); err != nil {
@@ -1135,7 +1144,7 @@ func (a *appState) parkVideo() {
 	kernel.Park()
 	a.Video.path = ""
 	a.Video.frame = nil
-	a.Video.Still = nil
+	a.Video.discardStill()
 	a.Video.err = nil
 	a.playerEndSeen = false
 	a.scheduleVideoParkRelease()
